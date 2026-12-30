@@ -1,0 +1,92 @@
+﻿generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "postgresql"
+  url      = env("DATABASE_URL")
+}
+
+enum Role {
+  ADMIN
+  BOSS
+  MANAGER
+  ENGINEER
+}
+
+enum OrderStatus {
+  NEW
+  ASSIGNED
+  IN_PROGRESS
+  REVIEW
+  DONE
+  CANCELLED
+}
+
+model User {
+  id           String        @id @default(cuid())
+  email        String        @unique
+  name         String
+  password     String
+  role         Role          @default(ENGINEER)
+  maxChatId    String?
+  createdAt    DateTime      @default(now())
+
+  createdOrders   Order[]        @relation("CreatedBy")
+  engineerOrders  Order[]        @relation("Engineer")
+  reviewerOrders  Order[]        @relation("Reviewer")
+  orderHistories  OrderHistory[]
+
+  @@index([role])
+}
+
+model Client {
+  id        String   @id @default(cuid())
+  name      String
+  phone     String?
+  maxChatId String?
+  createdAt DateTime @default(now())
+
+  orders    Order[]
+}
+
+model Order {
+  id           String       @id @default(cuid())
+  title        String
+  description  String?
+  status       OrderStatus  @default(NEW)
+  clientId     String
+  createdById  String
+  engineerId   String?
+  reviewerId   String?
+  isArchived   Boolean      @default(false)
+  createdAt    DateTime     @default(now())
+  updatedAt    DateTime     @updatedAt
+  completedAt  DateTime?
+
+  client      Client        @relation(fields: [clientId], references: [id])
+  createdBy   User          @relation("CreatedBy", fields: [createdById], references: [id])
+  engineer    User?         @relation("Engineer", fields: [engineerId], references: [id])
+  reviewer    User?         @relation("Reviewer", fields: [reviewerId], references: [id])
+  history     OrderHistory[]
+
+  @@index([status])
+  @@index([engineerId])
+  @@index([isArchived])
+  @@index([createdAt])
+}
+
+model OrderHistory {
+  id        String   @id @default(cuid())
+  orderId   String
+  userId    String
+  action    String
+  fromValue String?
+  toValue   String?
+  createdAt DateTime @default(now())
+
+  order     Order    @relation(fields: [orderId], references: [id], onDelete: Cascade)
+  user      User     @relation(fields: [userId], references: [id])
+
+  @@index([orderId])
+}
