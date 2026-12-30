@@ -17,5 +17,23 @@
       timeout: 5s
       retries: 5
 
+  app:
+    build: .
+    container_name: kadastr-app
+    restart: unless-stopped
+    environment:
+      DATABASE_URL: postgresql://crm:${POSTGRES_PASSWORD}@db:5432/crm
+      AUTH_SECRET: ${AUTH_SECRET}
+      MAX_BOT_TOKEN: ${MAX_BOT_TOKEN}
+      MAX_CHAT_ID: ${MAX_CHAT_ID}
+      MAX_BOT_LINK: ${MAX_BOT_LINK}
+      MAX_WEBHOOK_SECRET: ${MAX_WEBHOOK_SECRET}
+      NODE_ENV: production
+    ports:
+      - "127.0.0.1:3000:3000"
+    depends_on:
+      db:
+        condition: service_healthy
+
 volumes:
   pgdata:
