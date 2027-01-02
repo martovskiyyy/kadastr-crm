@@ -7,9 +7,9 @@ import {
   authenticate,
   createSession,
   destroySession,
-  hashPassword,
   requireSession,
-} from "@/lib/auth";
+} from "@/lib/auth-server";
+import { hashPassword } from "@/lib/auth";
 import {
   canAssign,
   canCreateOrder,
