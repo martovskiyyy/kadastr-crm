@@ -106,27 +106,27 @@ export default async function HomePage({
         isArchived: tab === "archive",
       };
 
-  const searchWhere: Prisma.OrderWhereInput = q
+    const searchWhere: Prisma.OrderWhereInput = q
     ? {
         OR: [
-          { title: { contains: q, mode: "insensitive" } },
-          { description: { contains: q, mode: "insensitive" } },
+          { address: { contains: q, mode: "insensitive" } },
           { client: { name: { contains: q, mode: "insensitive" } } },
         ],
       }
     : {};
 
   const orders = await prisma.order.findMany({
-    where: { AND: [orderWhere, searchWhere] },
-    include: {
-      client: true,
-      engineer: true,
-      reviewer: true,
-      createdBy: true,
-    },
-    orderBy: { createdAt: "desc" },
-    take: 100,
-  });
+  where: { AND: [orderWhere, searchWhere] },
+  include: {
+    client: true,
+    engineer: true,
+    reviewer: true,
+    createdBy: true,
+    history: { include: { user: true }, orderBy: { createdAt: "desc" } },
+  },
+  orderBy: { createdAt: "desc" },
+  take: 100,
+});
 
   const clients = await prisma.client.findMany({
     include: { _count: { select: { orders: true } } },

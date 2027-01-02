@@ -51,18 +51,19 @@ model Client {
 }
 
 model Order {
-  id           String       @id @default(cuid())
-  title        String
-  description  String?
-  status       OrderStatus  @default(NEW)
-  clientId     String
-  createdById  String
-  engineerId   String?
-  reviewerId   String?
-  isArchived   Boolean      @default(false)
-  createdAt    DateTime     @default(now())
-  updatedAt    DateTime     @updatedAt
-  completedAt  DateTime?
+  id                String       @id @default(cuid())
+  address           String
+  documentType      String
+  documentTypeOther String?
+  status            OrderStatus  @default(NEW)
+  clientId          String
+  createdById       String
+  engineerId        String?
+  reviewerId        String?
+  isArchived        Boolean      @default(false)
+  createdAt         DateTime     @default(now())
+  updatedAt         DateTime     @updatedAt
+  completedAt       DateTime?
 
   client      Client        @relation(fields: [clientId], references: [id])
   createdBy   User          @relation("CreatedBy", fields: [createdById], references: [id])

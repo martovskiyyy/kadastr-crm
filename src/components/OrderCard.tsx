@@ -2,13 +2,15 @@
 
 import { useTransition } from "react";
 import { updateOrder, deleteOrder } from "@/app/actions";
-import type { Order, Client, User, OrderStatus } from "@prisma/client";
+import { documentTypeLabel, STATUS_LABELS } from "@/lib/orderTypes";
+import type { Order, Client, User, OrderStatus, OrderHistory } from "@prisma/client";
 
 type OrderWithRelations = Order & {
   client: Client;
   engineer: User | null;
   reviewer: User | null;
   createdBy: User;
+  history: (OrderHistory & { user: User })[];
 };
 
 type OrderCardProps = {
@@ -19,15 +21,6 @@ type OrderCardProps = {
   canAssign: boolean;
   canEdit: boolean;
   canDelete: boolean;
-};
-
-const STATUS_LABELS: Record<OrderStatus, string> = {
-  NEW: "Новая",
-  ASSIGNED: "Назначена",
-  IN_PROGRESS: "В работе",
-  REVIEW: "На проверке",
-  DONE: "Выполнена",
-  CANCELLED: "Отменена",
 };
 
 const STATUS_STYLES: Record<OrderStatus, string> = {
@@ -43,7 +36,6 @@ export default function OrderCard({
   order,
   engineers,
   reviewers,
-  currentUserId,
   canAssign,
   canEdit,
   canDelete,
@@ -71,12 +63,10 @@ export default function OrderCard({
     >
       <div className="flex items-start justify-between gap-4">
         <div>
-          <h3 className="font-semibold text-[var(--foreground)]">{order.title}</h3>
-          {order.description && (
-            <p className="mt-1 text-sm text-[var(--muted)] line-clamp-2">
-              {order.description}
-            </p>
-          )}
+          <h3 className="font-semibold text-[var(--foreground)]">{order.address}</h3>
+          <div className="mt-1 text-sm text-[var(--muted)]">
+            {documentTypeLabel(order.documentType, order.documentTypeOther)}
+          </div>
           <div className="mt-2 flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-[var(--muted)]">
             <span>Клиент: <b className="text-[var(--foreground)]">{order.client.name}</b></span>
             {order.client.phone && <span>Тел: {order.client.phone}</span>}
@@ -89,7 +79,7 @@ export default function OrderCard({
         <span
           className={`shrink-0 rounded-full border px-2.5 py-0.5 text-xs font-medium ${STATUS_STYLES[order.status]}`}
         >
-          {STATUS_LABELS[order.status]}
+          {STATUS_LABELS[order.status] ?? order.status}
         </span>
       </div>
 
@@ -178,6 +168,22 @@ export default function OrderCard({
             </button>
           )}
         </div>
+      )}
+
+      {order.history.length > 0 && (
+        <details className="mt-3 border-t border-[var(--border)] pt-3 text-xs text-[var(--muted)]">
+          <summary className="cursor-pointer font-medium text-[var(--accent)]">
+            История ({order.history.length})
+          </summary>
+          <ul className="mt-2 space-y-1">
+            {order.history.map((h) => (
+              <li key={h.id}>
+                {new Date(h.createdAt).toLocaleString("ru-RU")} — {h.user.name}: {h.action}
+                {h.fromValue ? ` (${h.fromValue} → ${h.toValue ?? ""})` : h.toValue ? ` (${h.toValue})` : ""}
+              </li>
+            ))}
+          </ul>
+        </details>
       )}
     </div>
   );

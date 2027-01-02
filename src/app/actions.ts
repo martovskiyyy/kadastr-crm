@@ -18,18 +18,15 @@ import {
   canManageClients,
   canManageUsers,
 } from "@/lib/permissions";
+import { sendMaxMessage } from "@/lib/max";
+import { DOCUMENT_TYPES, documentTypeLabel, STATUS_LABELS } from "@/lib/orderTypes";
 import type { OrderStatus, Role } from "@prisma/client";
-
-export type ActionResult = { ok: true } | { ok: false; error: string };
 
 export async function login(formData: FormData): Promise<void> {
   const email = String(formData.get("email") ?? "").trim();
   const password = String(formData.get("password") ?? "");
-
   const user = await authenticate(email, password);
-  if (!user) {
-    redirect("/?error=login");
-  }
+  if (!user) redirect("/?error=login");
   await createSession(user);
   redirect("/");
 }
@@ -43,114 +40,170 @@ export async function createOrder(formData: FormData): Promise<void> {
   const session = await requireSession();
   if (!canCreateOrder(session.role)) throw new Error("Нет прав");
 
-  const title = String(formData.get("title") ?? "").trim();
-  const description = String(formData.get("description") ?? "").trim() || null;
+  const address = String(formData.get("address") ?? "").trim();
   const clientId = String(formData.get("clientId") ?? "");
+  const documentType = String(formData.get("documentType") ?? "");
+  const documentTypeOtherRaw = String(formData.get("documentTypeOther") ?? "").trim();
+  const engineerId = String(formData.get("engineerId") ?? "");
 
-  if (!title || !clientId) throw new Error("Заполни название и клиента");
+  if (!address || !clientId || !documentType || !engineerId) {
+    throw new Error("Заполните адрес, клиента, тип документов и инженера");
+  }
 
-  const order = await prisma.order.create({
-    data: {
-      title,
-      description,
-      clientId,
-      createdById: session.id,
-    },
+  const validType = DOCUMENT_TYPES.some((t) => t.value === documentType);
+  if (!validType) throw new Error("Неверный тип документов");
+
+  const documentTypeOther = documentType === "OTHER" ? documentTypeOtherRaw : null;
+  if (documentType === "OTHER" && !documentTypeOther) {
+    throw new Error("Укажите тип документов (поле «Другое»)");
+  }
+
+  const client = await prisma.client.findUnique({ where: { id: clientId } });
+  if (!client) throw new Error("Клиент не найден");
+
+  const engineer = await prisma.user.findUnique({ where: { id: engineerId } });
+  if (!engineer || engineer.role !== "ENGINEER") {
+    throw new Error("Выбранный пользователь не является кадастровым инженером");
+  }
+
+  const order = await prisma.$transaction(async (tx) => {
+    const created = await tx.order.create({
+      data: {
+        address,
+        documentType,
+        documentTypeOther,
+        clientId,
+        createdById: session.id,
+        engineerId,
+        status: "ASSIGNED",
+      },
+    });
+
+    await tx.orderHistory.create({
+      data: {
+        orderId: created.id,
+        userId: session.id,
+        action: "Создана заявка",
+        toValue: "ASSIGNED",
+      },
+    });
+
+    await tx.orderHistory.create({
+      data: {
+        orderId: created.id,
+        userId: session.id,
+        action: "Назначен инженер",
+        toValue: engineerId,
+      },
+    });
+
+    return created;
   });
 
-  await prisma.orderHistory.create({
-    data: {
-      orderId: order.id,
-      userId: session.id,
-      action: "Создана заявка",
-      toValue: "NEW",
-    },
-  });
+  const typeLabel = documentTypeLabel(order.documentType, order.documentTypeOther);
+  if (engineer.maxChatId) {
+    await sendMaxMessage(`У вас новая заявка на ${typeLabel}.`, engineer.maxChatId);
+  }
 
   revalidatePath("/");
 }
 
 export async function updateOrder(formData: FormData): Promise<void> {
   const session = await requireSession();
-
   const id = String(formData.get("id") ?? "");
-  const action = String(formData.get("action") ?? ""); // status | engineer | reviewer | archive
+  const action = String(formData.get("action") ?? "");
 
-  const order = await prisma.order.findUnique({ where: { id } });
+  const order = await prisma.order.findUnique({
+    where: { id },
+    include: { client: true },
+  });
   if (!order) throw new Error("Заявка не найдена");
 
   const isOwner = order.createdById === session.id;
   const isEngineer = order.engineerId === session.id;
-
   if (!canEditOrder(session.role, isOwner, isEngineer)) throw new Error("Нет прав");
 
   if (action === "status") {
     const status = String(formData.get("status") ?? "") as OrderStatus;
-    await prisma.order.update({
-      where: { id },
-      data: {
-        status,
-        completedAt: status === "DONE" ? new Date() : order.completedAt,
-      },
+    await prisma.$transaction(async (tx) => {
+      await tx.order.update({
+        where: { id },
+        data: {
+          status,
+          completedAt: status === "DONE" ? new Date() : status === order.status ? order.completedAt : null,
+        },
+      });
+      await tx.orderHistory.create({
+        data: {
+          orderId: id,
+          userId: session.id,
+          action: "Смена статуса",
+          fromValue: order.status,
+          toValue: status,
+        },
+      });
     });
-    await prisma.orderHistory.create({
-      data: {
-        orderId: id,
-        userId: session.id,
-        action: "Смена статуса",
-        fromValue: order.status,
-        toValue: status,
-      },
-    });
+
+    if (order.client.maxChatId && status !== order.status) {
+      const typeLabel = documentTypeLabel(order.documentType, order.documentTypeOther);
+      const statusLabel = STATUS_LABELS[status] ?? status;
+      await sendMaxMessage(
+        `Ваша заявка на ${typeLabel} по адресу ${order.address} перешла на стадию: ${statusLabel}.`,
+        order.client.maxChatId
+      );
+    }
   }
 
   if (action === "engineer") {
     if (!canAssign(session.role)) throw new Error("Нет прав");
     const engineerId = String(formData.get("engineerId") ?? "") || null;
-    await prisma.order.update({
-      where: { id },
-      data: { engineerId, status: order.status === "NEW" ? "ASSIGNED" : order.status },
-    });
-    await prisma.orderHistory.create({
-      data: {
-        orderId: id,
-        userId: session.id,
-        action: "Назначен инженер",
-        fromValue: order.engineerId,
-        toValue: engineerId,
-      },
+    await prisma.$transaction(async (tx) => {
+      await tx.order.update({
+        where: { id },
+        data: { engineerId, status: order.status === "NEW" ? "ASSIGNED" : order.status },
+      });
+      await tx.orderHistory.create({
+        data: {
+          orderId: id,
+          userId: session.id,
+          action: "Назначен инженер",
+          fromValue: order.engineerId,
+          toValue: engineerId,
+        },
+      });
     });
   }
 
   if (action === "reviewer") {
     if (!canAssign(session.role)) throw new Error("Нет прав");
     const reviewerId = String(formData.get("reviewerId") ?? "") || null;
-    await prisma.order.update({
-      where: { id },
-      data: { reviewerId },
-    });
-    await prisma.orderHistory.create({
-      data: {
-        orderId: id,
-        userId: session.id,
-        action: "Назначен проверяющий",
-        fromValue: order.reviewerId,
-        toValue: reviewerId,
-      },
+    await prisma.$transaction(async (tx) => {
+      await tx.order.update({ where: { id }, data: { reviewerId } });
+      await tx.orderHistory.create({
+        data: {
+          orderId: id,
+          userId: session.id,
+          action: "Назначен проверяющий",
+          fromValue: order.reviewerId,
+          toValue: reviewerId,
+        },
+      });
     });
   }
 
   if (action === "archive") {
     const isArchived = String(formData.get("isArchived") ?? "") === "true";
-    await prisma.order.update({ where: { id }, data: { isArchived } });
-    await prisma.orderHistory.create({
-      data: {
-        orderId: id,
-        userId: session.id,
-        action: isArchived ? "В архив" : "Из архива",
-        fromValue: String(order.isArchived),
-        toValue: String(isArchived),
-      },
+    await prisma.$transaction(async (tx) => {
+      await tx.order.update({ where: { id }, data: { isArchived } });
+      await tx.orderHistory.create({
+        data: {
+          orderId: id,
+          userId: session.id,
+          action: isArchived ? "В архив" : "Из архива",
+          fromValue: String(order.isArchived),
+          toValue: String(isArchived),
+        },
+      });
     });
   }
 
@@ -167,11 +220,9 @@ export async function deleteOrder(id: string): Promise<void> {
 export async function createClient(formData: FormData): Promise<void> {
   const session = await requireSession();
   if (!canManageClients(session.role)) throw new Error("Нет прав");
-
   const name = String(formData.get("name") ?? "").trim();
   const phone = String(formData.get("phone") ?? "").trim() || null;
   if (!name) throw new Error("Название клиента обязательно");
-
   await prisma.client.create({ data: { name, phone } });
   revalidatePath("/");
 }
@@ -179,26 +230,15 @@ export async function createClient(formData: FormData): Promise<void> {
 export async function createUser(formData: FormData): Promise<void> {
   const session = await requireSession();
   if (!canManageUsers(session.role)) throw new Error("Нет прав");
-
   const email = String(formData.get("email") ?? "").trim().toLowerCase();
   const name = String(formData.get("name") ?? "").trim();
   const password = String(formData.get("password") ?? "");
   const role = String(formData.get("role") ?? "ENGINEER") as Role;
-
-  if (!email || !name || password.length < 6) {
-    throw new Error("Проверь email, имя и пароль (минимум 6 символов)");
-  }
-
+  if (!email || !name || password.length < 6) throw new Error("Проверь email, имя и пароль");
   const exists = await prisma.user.findUnique({ where: { email } });
   if (exists) throw new Error("Email уже занят");
-
   await prisma.user.create({
-    data: {
-      email,
-      name,
-      password: await hashPassword(password),
-      role,
-    },
+    data: { email, name, password: await hashPassword(password), role },
   });
   revalidatePath("/");
 }
@@ -207,10 +247,8 @@ export async function deleteUser(id: string): Promise<void> {
   const session = await requireSession();
   if (!canManageUsers(session.role)) throw new Error("Нет прав");
   if (id === session.id) throw new Error("Нельзя удалить себя");
-
   const hasOrders = await prisma.order.count({ where: { createdById: id } });
-  if (hasOrders > 0) throw new Error("У пользователя есть заявки — удаление запрещено");
-
+  if (hasOrders > 0) throw new Error("У пользователя есть заявки");
   await prisma.user.delete({ where: { id } });
   revalidatePath("/");
 }
