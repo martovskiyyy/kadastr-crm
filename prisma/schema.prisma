@@ -35,6 +35,7 @@ model User {
   createdOrders   Order[]        @relation("CreatedBy")
   engineerOrders  Order[]        @relation("Engineer")
   reviewerOrders  Order[]        @relation("Reviewer")
+  approvedOrders  Order[]        @relation("ApprovedBy")
   orderHistories  OrderHistory[]
 
   @@index([role])
@@ -55,12 +56,17 @@ model Order {
   address           String
   documentType      String
   documentTypeOther String?
+  contractAmount    Int
   status            OrderStatus  @default(NEW)
   clientId          String
   createdById       String
   engineerId        String?
   reviewerId        String?
   isArchived        Boolean      @default(false)
+  engineerReward    Int?
+  reviewerReward    Int?
+  approvedById      String?
+  approvedAt        DateTime?
   createdAt         DateTime     @default(now())
   updatedAt         DateTime     @updatedAt
   completedAt       DateTime?
@@ -69,6 +75,7 @@ model Order {
   createdBy   User          @relation("CreatedBy", fields: [createdById], references: [id])
   engineer    User?         @relation("Engineer", fields: [engineerId], references: [id])
   reviewer    User?         @relation("Reviewer", fields: [reviewerId], references: [id])
+  approvedBy  User?         @relation("ApprovedBy", fields: [approvedById], references: [id])
   history     OrderHistory[]
 
   @@index([status])

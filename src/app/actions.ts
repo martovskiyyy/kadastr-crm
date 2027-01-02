@@ -45,9 +45,14 @@ export async function createOrder(formData: FormData): Promise<void> {
   const documentType = String(formData.get("documentType") ?? "");
   const documentTypeOtherRaw = String(formData.get("documentTypeOther") ?? "").trim();
   const engineerId = String(formData.get("engineerId") ?? "");
+  const contractAmountRaw = String(formData.get("contractAmount") ?? "").replace(/\D/g, "");
+  const contractAmount = Number(contractAmountRaw);
 
   if (!address || !clientId || !documentType || !engineerId) {
     throw new Error("Заполните адрес, клиента, тип документов и инженера");
+  }
+  if (!Number.isFinite(contractAmount) || contractAmount <= 0) {
+    throw new Error("Укажите сумму по договору (положительное число)");
   }
 
   const validType = DOCUMENT_TYPES.some((t) => t.value === documentType);
@@ -72,6 +77,7 @@ export async function createOrder(formData: FormData): Promise<void> {
         address,
         documentType,
         documentTypeOther,
+        contractAmount,
         clientId,
         createdById: session.id,
         engineerId,
@@ -84,7 +90,6 @@ export async function createOrder(formData: FormData): Promise<void> {
         orderId: created.id,
         userId: session.id,
         action: "Создана заявка",
-        toValue: "ASSIGNED",
       },
     });
 
@@ -92,8 +97,7 @@ export async function createOrder(formData: FormData): Promise<void> {
       data: {
         orderId: created.id,
         userId: session.id,
-        action: "Назначен инженер",
-        toValue: engineerId,
+        action: `Назначен инженер: ${engineer.name}`,
       },
     });
 
@@ -115,7 +119,7 @@ export async function updateOrder(formData: FormData): Promise<void> {
 
   const order = await prisma.order.findUnique({
     where: { id },
-    include: { client: true },
+    include: { client: true, engineer: true },
   });
   if (!order) throw new Error("Заявка не найдена");
 
@@ -125,33 +129,7 @@ export async function updateOrder(formData: FormData): Promise<void> {
 
   if (action === "status") {
     const status = String(formData.get("status") ?? "") as OrderStatus;
-    await prisma.$transaction(async (tx) => {
-      await tx.order.update({
-        where: { id },
-        data: {
-          status,
-          completedAt: status === "DONE" ? new Date() : status === order.status ? order.completedAt : null,
-        },
-      });
-      await tx.orderHistory.create({
-        data: {
-          orderId: id,
-          userId: session.id,
-          action: "Смена статуса",
-          fromValue: order.status,
-          toValue: status,
-        },
-      });
-    });
-
-    if (order.client.maxChatId && status !== order.status) {
-      const typeLabel = documentTypeLabel(order.documentType, order.documentTypeOther);
-      const statusLabel = STATUS_LABELS[status] ?? status;
-      await sendMaxMessage(
-        `Ваша заявка на ${typeLabel} по адресу ${order.address} перешла на стадию: ${statusLabel}.`,
-        order.client.maxChatId
-      );
-    }
+    await changeStatus({ order, session, status });
   }
 
   if (action === "engineer") {
@@ -166,9 +144,7 @@ export async function updateOrder(formData: FormData): Promise<void> {
         data: {
           orderId: id,
           userId: session.id,
-          action: "Назначен инженер",
-          fromValue: order.engineerId,
-          toValue: engineerId,
+          action: engineerId ? "Назначен инженер" : "Снят инженер",
         },
       });
     });
@@ -184,8 +160,6 @@ export async function updateOrder(formData: FormData): Promise<void> {
           orderId: id,
           userId: session.id,
           action: "Назначен проверяющий",
-          fromValue: order.reviewerId,
-          toValue: reviewerId,
         },
       });
     });
@@ -200,14 +174,90 @@ export async function updateOrder(formData: FormData): Promise<void> {
           orderId: id,
           userId: session.id,
           action: isArchived ? "В архив" : "Из архива",
-          fromValue: String(order.isArchived),
-          toValue: String(isArchived),
         },
       });
     });
   }
 
   revalidatePath("/");
+}
+
+async function changeStatus({
+  order,
+  session,
+  status,
+}: {
+  order: {
+    id: string;
+    status: OrderStatus;
+    address: string;
+    documentType: string;
+    documentTypeOther: string | null;
+    contractAmount: number;
+    engineerId: string | null;
+    reviewerId: string | null;
+    client: { maxChatId: string | null };
+  };
+  session: { id: string; role: Role };
+  status: OrderStatus;
+}) {
+  if (status === order.status) return;
+
+  // Одобрение (DONE) — только проверяющий (reviewerId) или админ
+  if (status === "DONE") {
+    if (session.role !== "ADMIN" && order.reviewerId !== session.id) {
+      throw new Error("Одобрить заявку может только назначенный проверяющий или админ");
+    }
+  }
+
+  // На проверке (REVIEW) — инженер-исполнитель должен выбрать проверяющего
+  if (status === "REVIEW") {
+    if (session.role !== "ADMIN" && order.engineerId !== session.id) {
+      throw new Error("Отправить на проверку может только инженер-исполнитель");
+    }
+    const reviewerId = await prisma.order.findUnique({
+      where: { id: order.id },
+      select: { reviewerId: true },
+    });
+    // reviewerId приходит в formData через отдельный action — проверим ниже
+  }
+
+  const isDone = status === "DONE";
+  const isCancelled = status === "CANCELLED";
+  const engineerReward = isDone ? Math.round(order.contractAmount * 0.25) : null;
+  const reviewerReward = isDone ? 700 : null;
+
+  await prisma.$transaction(async (tx) => {
+    await tx.order.update({
+      where: { id: order.id },
+      data: {
+        status,
+        completedAt: isDone ? new Date() : status === order.status ? undefined : null,
+        engineerReward: isDone ? engineerReward : undefined,
+        reviewerReward: isDone ? reviewerReward : undefined,
+        approvedById: isDone ? session.id : undefined,
+        approvedAt: isDone ? new Date() : undefined,
+        isArchived: isDone || isCancelled ? true : undefined,
+      },
+    });
+
+    await tx.orderHistory.create({
+      data: {
+        orderId: order.id,
+        userId: session.id,
+        action: `Статус: ${STATUS_LABELS[status] ?? status}`,
+      },
+    });
+  });
+
+  if (order.client.maxChatId) {
+    const typeLabel = documentTypeLabel(order.documentType, order.documentTypeOther);
+    const statusLabel = STATUS_LABELS[status] ?? status;
+    await sendMaxMessage(
+      `Ваша заявка на ${typeLabel} по адресу ${order.address} перешла на стадию: ${statusLabel}.`,
+      order.client.maxChatId
+    );
+  }
 }
 
 export async function deleteOrder(id: string): Promise<void> {

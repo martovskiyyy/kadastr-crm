@@ -16,6 +16,7 @@ import {
   canManageUsers,
   canViewAllOrders,
 } from "@/lib/permissions";
+import { DOCUMENT_TYPES, STATUS_LABELS } from "@/lib/orderTypes";
 import Navbar from "@/components/Navbar";
 import OrderCard from "@/components/OrderCard";
 import type { Prisma } from "@prisma/client";
@@ -38,41 +39,42 @@ export default async function HomePage({
   const tab = params.tab ?? "dashboard";
   const q = (params.q ?? "").trim();
 
-  // 1. Не авторизован — форма логина
   if (!session) {
     return (
-      <main className="flex min-h-screen items-center justify-center bg-[var(--muted-bg)] p-4">
-        <div className="w-full max-w-sm rounded-2xl border border-[var(--border)] bg-white p-6 shadow-sm">
-          <h1 className="text-2xl font-bold tracking-tight">
-            <span className="text-[var(--accent)]">Кадастр</span> CRM
-          </h1>
-          <p className="mt-1 text-sm text-[var(--muted)]">
-            Войдите в систему
-          </p>
+      <main className="flex min-h-screen items-center justify-center bg-gradient-to-br from-[#fff7ed] via-white to-[#f3f4f6] p-4">
+        <div className="w-full max-w-sm rounded-2xl border border-[var(--border)] bg-white p-8 shadow-xl shadow-orange-100/50">
+          <div className="mb-6 flex items-center gap-2">
+            <div className="flex h-10 w-10 items-center justify-center rounded-xl bg-[var(--accent)] text-lg font-bold text-white">
+              К
+            </div>
+            <div>
+              <h1 className="text-xl font-bold tracking-tight">
+                <span className="text-[var(--accent)]">Кадастр</span> CRM
+              </h1>
+              <p className="text-xs text-[var(--muted)]">Управление заявками</p>
+            </div>
+          </div>
 
           {params.error === "login" && (
-            <div className="mt-4 rounded-lg border border-red-200 bg-red-50 px-3 py-2 text-sm text-red-600">
+            <div className="mb-4 rounded-lg border border-red-200 bg-red-50 px-3 py-2 text-sm text-red-600">
               Неверный email или пароль
             </div>
           )}
 
-          <form action={login} className="mt-5 space-y-4">
+          <form action={login} className="space-y-4">
             <div>
-              <label className="block text-xs font-medium text-[var(--muted)]">
-                Email
-              </label>
+              <label className="block text-xs font-medium text-[var(--muted)]">Email</label>
               <input
                 type="email"
                 name="email"
                 required
                 autoComplete="email"
+                placeholder="admin@kadastr.local"
                 className="mt-1 w-full rounded-lg border border-[var(--border)] px-3 py-2 text-sm focus:border-[var(--accent)] focus:outline-none"
               />
             </div>
             <div>
-              <label className="block text-xs font-medium text-[var(--muted)]">
-                Пароль
-              </label>
+              <label className="block text-xs font-medium text-[var(--muted)]">Пароль</label>
               <input
                 type="password"
                 name="password"
@@ -83,7 +85,7 @@ export default async function HomePage({
             </div>
             <button
               type="submit"
-              className="w-full rounded-lg bg-[var(--accent)] px-4 py-2 text-sm font-semibold text-white transition hover:bg-[var(--accent-hover)]"
+              className="w-full rounded-lg bg-[var(--accent)] px-4 py-2.5 text-sm font-semibold text-white transition hover:bg-[var(--accent-hover)]"
             >
               Войти
             </button>
@@ -93,20 +95,14 @@ export default async function HomePage({
     );
   }
 
-  // 2. Авторизован — собираем данные по роли
   const role = session.role;
   const isEngineer = role === "ENGINEER";
 
   const orderWhere: Prisma.OrderWhereInput = isEngineer
-    ? {
-        isArchived: tab === "archive",
-        OR: [{ engineerId: session.id }, { createdById: session.id }],
-      }
-    : {
-        isArchived: tab === "archive",
-      };
+    ? { isArchived: tab === "archive", OR: [{ engineerId: session.id }, { createdById: session.id }] }
+    : { isArchived: tab === "archive" };
 
-    const searchWhere: Prisma.OrderWhereInput = q
+  const searchWhere: Prisma.OrderWhereInput = q
     ? {
         OR: [
           { address: { contains: q, mode: "insensitive" } },
@@ -116,17 +112,17 @@ export default async function HomePage({
     : {};
 
   const orders = await prisma.order.findMany({
-  where: { AND: [orderWhere, searchWhere] },
-  include: {
-    client: true,
-    engineer: true,
-    reviewer: true,
-    createdBy: true,
-    history: { include: { user: true }, orderBy: { createdAt: "desc" } },
-  },
-  orderBy: { createdAt: "desc" },
-  take: 100,
-});
+    where: { AND: [orderWhere, searchWhere] },
+    include: {
+      client: true,
+      engineer: true,
+      reviewer: true,
+      createdBy: true,
+      history: { include: { user: true }, orderBy: { createdAt: "desc" } },
+    },
+    orderBy: { createdAt: "desc" },
+    take: 100,
+  });
 
   const clients = await prisma.client.findMany({
     include: { _count: { select: { orders: true } } },
@@ -134,40 +130,26 @@ export default async function HomePage({
     take: 100,
   });
 
-  const users = await prisma.user.findMany({
-    orderBy: { createdAt: "desc" },
-  });
+  const users = await prisma.user.findMany({ orderBy: { createdAt: "desc" } });
 
   const engineers = users.filter((u) => u.role === "ENGINEER");
   const reviewers = users.filter(
     (u) => u.role === "ENGINEER" || u.role === "MANAGER" || u.role === "ADMIN"
   );
 
-  // 3. Статистика
   const totalOrders = await prisma.order.count({
-    where: isEngineer
-      ? { OR: [{ engineerId: session.id }, { createdById: session.id }] }
-      : {},
+    where: isEngineer ? { OR: [{ engineerId: session.id }, { createdById: session.id }] } : {},
   });
 
   const statusCounts = await prisma.order.groupBy({
     by: ["status"],
     _count: { _all: true },
-    where: isEngineer
-      ? { OR: [{ engineerId: session.id }, { createdById: session.id }] }
-      : {},
+    where: isEngineer ? { OR: [{ engineerId: session.id }, { createdById: session.id }] } : {},
   });
 
-  // По инженерам (для ADMIN/BOSS/MANAGER)
   const engineerStats = await prisma.user.findMany({
     where: { role: "ENGINEER" },
-    select: {
-      id: true,
-      name: true,
-      engineerOrders: {
-        select: { status: true },
-      },
-    },
+    select: { id: true, name: true, engineerOrders: { select: { status: true } } },
   });
 
   return (
@@ -175,7 +157,6 @@ export default async function HomePage({
       <Navbar role={role} name={session.name} />
 
       <main className="mx-auto max-w-7xl space-y-6 px-4 py-6">
-        {/* Поиск */}
         {tab !== "users" && tab !== "clients" && (
           <form method="get" className="flex gap-2">
             <input type="hidden" name="tab" value={tab} />
@@ -183,7 +164,7 @@ export default async function HomePage({
               type="text"
               name="q"
               defaultValue={q}
-              placeholder="Поиск по названию, описанию, клиенту..."
+              placeholder="Поиск по адресу или клиенту..."
               className="w-full max-w-md rounded-lg border border-[var(--border)] bg-white px-3 py-2 text-sm focus:border-[var(--accent)] focus:outline-none"
             />
             <button
@@ -195,16 +176,12 @@ export default async function HomePage({
           </form>
         )}
 
-        {/* Вкладка: Дашборд */}
         {tab === "dashboard" && (
           <div className="space-y-6">
             <h2 className="text-xl font-semibold">Дашборд</h2>
             <div className="grid grid-cols-2 gap-4 sm:grid-cols-4">
               <StatCard label="Всего заявок" value={totalOrders} />
-              <StatCard
-                label="Выполнено"
-                value={statusCounts.find((s) => s.status === "DONE")?._count._all ?? 0}
-              />
+              <StatCard label="Выполнено" value={statusCounts.find((s) => s.status === "DONE")?._count._all ?? 0} />
               <StatCard
                 label="В работе"
                 value={
@@ -212,23 +189,18 @@ export default async function HomePage({
                   (statusCounts.find((s) => s.status === "ASSIGNED")?._count._all ?? 0)
                 }
               />
-              <StatCard
-                label="Новые"
-                value={statusCounts.find((s) => s.status === "NEW")?._count._all ?? 0}
-              />
+              <StatCard label="Новые" value={statusCounts.find((s) => s.status === "NEW")?._count._all ?? 0} />
             </div>
 
             <div className="rounded-xl border border-[var(--border)] bg-white p-4">
-              <h3 className="mb-3 text-sm font-semibold text-[var(--muted)]">
-                По статусам
-              </h3>
+              <h3 className="mb-3 text-sm font-semibold text-[var(--muted)]">По статусам</h3>
               <div className="flex flex-wrap gap-2">
                 {statusCounts.map((s) => (
                   <span
                     key={s.status}
                     className="rounded-lg border border-[var(--border)] bg-[var(--muted-bg)] px-3 py-1 text-sm"
                   >
-                    {s.status}: <b>{s._count._all}</b>
+                    {STATUS_LABELS[s.status] ?? s.status}: <b>{s._count._all}</b>
                   </span>
                 ))}
               </div>
@@ -236,9 +208,7 @@ export default async function HomePage({
 
             {canViewAllOrders(role) && (
               <div className="rounded-xl border border-[var(--border)] bg-white p-4">
-                <h3 className="mb-3 text-sm font-semibold text-[var(--muted)]">
-                  По инженерам
-                </h3>
+                <h3 className="mb-3 text-sm font-semibold text-[var(--muted)]">По инженерам</h3>
                 <div className="overflow-x-auto">
                   <table className="w-full text-sm">
                     <thead className="text-left text-xs text-[var(--muted)]">
@@ -255,9 +225,7 @@ export default async function HomePage({
                         const inWork = eng.engineerOrders.filter(
                           (o) => o.status === "IN_PROGRESS" || o.status === "ASSIGNED"
                         ).length;
-                        const done = eng.engineerOrders.filter(
-                          (o) => o.status === "DONE"
-                        ).length;
+                        const done = eng.engineerOrders.filter((o) => o.status === "DONE").length;
                         return (
                           <tr key={eng.id} className="border-t border-[var(--border)]">
                             <td className="py-2 font-medium">{eng.name}</td>
@@ -275,7 +243,6 @@ export default async function HomePage({
           </div>
         )}
 
-        {/* Вкладка: Заявки */}
         {tab === "orders" && (
           <div className="space-y-4">
             <div className="flex items-center justify-between">
@@ -289,10 +256,10 @@ export default async function HomePage({
                 </summary>
                 <form action={createOrder} className="mt-4 grid gap-3 sm:grid-cols-2">
                   <input
-                    name="title"
+                    name="address"
                     required
-                    placeholder="Название заявки"
-                    className="rounded-lg border border-[var(--border)] px-3 py-2 text-sm focus:border-[var(--accent)] focus:outline-none"
+                    placeholder="Адрес (например, ул. Ленина 5)"
+                    className="rounded-lg border border-[var(--border)] px-3 py-2 text-sm focus:border-[var(--accent)] focus:outline-none sm:col-span-2"
                   />
                   <select
                     name="clientId"
@@ -301,17 +268,35 @@ export default async function HomePage({
                   >
                     <option value="">Выбери клиента</option>
                     {clients.map((c) => (
-                      <option key={c.id} value={c.id}>
-                        {c.name}
-                      </option>
+                      <option key={c.id} value={c.id}>{c.name}</option>
                     ))}
                   </select>
-                  <textarea
-                    name="description"
-                    rows={2}
-                    placeholder="Описание (необязательно)"
-                    className="sm:col-span-2 rounded-lg border border-[var(--border)] px-3 py-2 text-sm focus:border-[var(--accent)] focus:outline-none"
+                  <select
+                    name="documentType"
+                    required
+                    defaultValue=""
+                    className="rounded-lg border border-[var(--border)] bg-white px-3 py-2 text-sm focus:border-[var(--accent)] focus:outline-none"
+                  >
+                    <option value="">Тип документов</option>
+                    {DOCUMENT_TYPES.map((t) => (
+                      <option key={t.value} value={t.value}>{t.label}</option>
+                    ))}
+                  </select>
+                  <input
+                    name="documentTypeOther"
+                    placeholder="Уточните тип (если выбрано «Другое»)"
+                    className="rounded-lg border border-[var(--border)] px-3 py-2 text-sm focus:border-[var(--accent)] focus:outline-none sm:col-span-2"
                   />
+                  <select
+                    name="engineerId"
+                    required
+                    className="rounded-lg border border-[var(--border)] bg-white px-3 py-2 text-sm focus:border-[var(--accent)] focus:outline-none sm:col-span-2"
+                  >
+                    <option value="">Кадастровый инженер</option>
+                    {engineers.map((u) => (
+                      <option key={u.id} value={u.id}>{u.name}</option>
+                    ))}
+                  </select>
                   <button
                     type="submit"
                     className="sm:col-span-2 justify-self-start rounded-lg bg-[var(--accent)] px-4 py-2 text-sm font-medium text-white transition hover:bg-[var(--accent-hover)]"
@@ -323,9 +308,7 @@ export default async function HomePage({
             )}
 
             <div className="space-y-3">
-              {orders.length === 0 && (
-                <p className="text-sm text-[var(--muted)]">Заявок нет.</p>
-              )}
+              {orders.length === 0 && <p className="text-sm text-[var(--muted)]">Заявок нет.</p>}
               {orders.map((order) => (
                 <OrderCard
                   key={order.id}
@@ -334,11 +317,7 @@ export default async function HomePage({
                   reviewers={reviewers}
                   currentUserId={session.id}
                   canAssign={canAssign(role)}
-                  canEdit={canEditOrder(
-                    role,
-                    order.createdById === session.id,
-                    order.engineerId === session.id
-                  )}
+                  canEdit={canEditOrder(role, order.createdById === session.id, order.engineerId === session.id)}
                   canDelete={canDeleteOrder(role)}
                 />
               ))}
@@ -346,14 +325,11 @@ export default async function HomePage({
           </div>
         )}
 
-        {/* Вкладка: Архив */}
         {tab === "archive" && (
           <div className="space-y-4">
             <h2 className="text-xl font-semibold">Архив</h2>
             <div className="space-y-3">
-              {orders.length === 0 && (
-                <p className="text-sm text-[var(--muted)]">Архив пуст.</p>
-              )}
+              {orders.length === 0 && <p className="text-sm text-[var(--muted)]">Архив пуст.</p>}
               {orders.map((order) => (
                 <OrderCard
                   key={order.id}
@@ -370,7 +346,6 @@ export default async function HomePage({
           </div>
         )}
 
-        {/* Вкладка: Клиенты */}
         {tab === "clients" && (
           <div className="space-y-4">
             <h2 className="text-xl font-semibold">Клиенты</h2>
@@ -423,7 +398,6 @@ export default async function HomePage({
           </div>
         )}
 
-        {/* Вкладка: Пользователи (только ADMIN) */}
         {tab === "users" && canManageUsers(role) && (
           <div className="space-y-4">
             <h2 className="text-xl font-semibold">Пользователи</h2>
@@ -488,10 +462,7 @@ export default async function HomePage({
                       <td className="px-4 py-2 text-right">
                         {u.id !== session.id && (
                           <form action={deleteUser.bind(null, u.id)}>
-                            <button
-                              type="submit"
-                              className="text-xs text-red-600 hover:underline"
-                            >
+                            <button type="submit" className="text-xs text-red-600 hover:underline">
                               Удалить
                             </button>
                           </form>

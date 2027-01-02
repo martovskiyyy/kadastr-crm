@@ -1,0 +1,39 @@
+services:
+  db-test:
+    image: postgres:16
+    container_name: kadastr-db-test
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: crm
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD}
+      POSTGRES_DB: crm
+    volumes:
+      - pgdata_test:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U crm -d crm"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+
+  app-test:
+    build: .
+    container_name: kadastr-app-test
+    restart: unless-stopped
+    environment:
+      DATABASE_URL: postgresql://crm:${POSTGRES_PASSWORD}@db-test:5432/crm
+      AUTH_SECRET: ${AUTH_SECRET}
+      MAX_BOT_TOKEN: ${MAX_BOT_TOKEN}
+      MAX_CHAT_ID: ${MAX_CHAT_ID}
+      MAX_BOT_LINK: ${MAX_BOT_LINK}
+      MAX_WEBHOOK_SECRET: ${MAX_WEBHOOK_SECRET}
+      NODE_ENV: production
+      PORT: 3000
+      HOSTNAME: "0.0.0.0"
+    ports:
+      - "127.0.0.1:3001:3000"
+    depends_on:
+      db-test:
+        condition: service_healthy
+
+volumes:
+  pgdata_test:
